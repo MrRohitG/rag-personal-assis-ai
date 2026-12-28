@@ -1,0 +1,7 @@
+{
+  "name": "Personal AI Knowledge Assistant",
+  "description": "Multimodal RAG Personal Knowledge Assistant for PDF document indexing, semantic search, and context-aware question answering with source references.",
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
