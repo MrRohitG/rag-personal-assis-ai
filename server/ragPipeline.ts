@@ -7,7 +7,9 @@ import {
   addDocuments,
   hasDocuments,
   searchDocuments,
-  type SearchResult,
+  startBackgroundVectorization,
+  type MatchType,
+  type SearchMode,
 } from "./vectorStore.ts";
 
 const FREE_TIER_MODEL = "gemini-3.5-flash-lite";
@@ -22,18 +24,26 @@ export interface ChatTurn {
   content: string;
 }
 
+export interface RetrievedDocumentItem {
+  id: string;
+  content: string;
+  source: string;
+  page: number | null;
+  chunk: number;
+  score: number;
+  matchType: MatchType;
+  bm25Rank: number | null;
+  vectorRank: number | null;
+  vectorScore: number | null;
+}
+
 export interface AskQuestionResult {
   answer: string;
   sources: SourceReference[];
-  retrievedDocuments: Array<{
-    id: string;
-    content: string;
-    source: string;
-    page: number | null;
-    chunk: number;
-    score: number;
-  }>;
+  retrievedDocuments: RetrievedDocumentItem[];
   mode: "rag" | "chat";
+  searchMode: SearchMode;
+  notice: string | null;
 }
 
 function isRateLimitError(err: unknown): boolean {
@@ -69,16 +79,19 @@ async function callModelWithRetry(
 }
 
 /**
- * Port of index_documents.py supporting both PDF and TXT files.
- * Indexed locally with BM25 (zero Gemini API calls during upload).
+ * Indexes a PDF/TXT file immediately into BM25, then politely computes
+ * gemini-embedding-2 vectors sequentially so Hybrid Search works automatically.
+ * If the free-tier rate limit pauses vectorization, the file remains searchable via BM25.
  */
 export async function indexUploadedFile(
   buffer: Buffer,
-  fileName: string
+  fileName: string,
+  computeVectors = true
 ): Promise<{
   fileName: string;
   fileType: "pdf" | "txt";
   chunkCount: number;
+  vectorizing: boolean;
   pageCount: number | null;
 }> {
   const safeName = path.basename(fileName);
@@ -119,10 +132,16 @@ export async function indexUploadedFile(
 
   await addDocuments(docs);
 
+  // Start vectorization asynchronously so large PDFs never time out the HTTP upload
+  const vectorizing = computeVectors
+    ? startBackgroundVectorization(safeName)
+    : false;
+
   return {
     fileName: safeName,
     fileType,
     chunkCount: docs.length,
+    vectorizing,
     pageCount: fileType === "pdf" ? extracted.length : null,
   };
 }
@@ -138,26 +157,33 @@ function formatHistory(history: ChatTurn[]): string {
 }
 
 /**
- * Port of rag_pipeline.py using local BM25 retrieval + gemini-3.5-flash-lite
- * (1 lightweight API call per question).
+ * Complete Hybrid RAG pipeline: BM25 + Vector Search (RRF) -> gemini-3.5-flash-lite.
  */
 export async function askQuestion(
   question: string,
   history: ChatTurn[] = [],
-  useRag = true
+  useRag = true,
+  searchMode: SearchMode = "hybrid"
 ): Promise<AskQuestionResult> {
   const chatHistoryText = formatHistory(history);
 
   if (useRag && hasDocuments()) {
-    const documents: SearchResult[] = await searchDocuments(question, 4);
+    const {
+      results: documents,
+      effectiveMode,
+      notice,
+    } = await searchDocuments(question, 4, searchMode);
 
     if (documents.length === 0) {
       return {
         answer:
-          "I could not find relevant matching text in your uploaded documents for that question. Try using keywords that appear in the document.",
+          notice ||
+          "I could not find relevant information in your uploaded documents for that question. Try rephrasing or switching to Hybrid/Vector search.",
         sources: [],
         retrievedDocuments: [],
         mode: "rag",
+        searchMode: effectiveMode,
+        notice,
       };
     }
 
@@ -221,8 +247,14 @@ Instructions:
         page: doc.metadata.page,
         chunk: doc.metadata.chunk,
         score: doc.score,
+        matchType: doc.matchType,
+        bm25Rank: doc.bm25Rank,
+        vectorRank: doc.vectorRank,
+        vectorScore: doc.vectorScore,
       })),
       mode: "rag",
+      searchMode: effectiveMode,
+      notice,
     };
   }
 
@@ -242,5 +274,7 @@ Instructions:
     sources: [],
     retrievedDocuments: [],
     mode: "chat",
+    searchMode,
+    notice: null,
   };
 }

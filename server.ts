@@ -4,11 +4,18 @@ import express from "express";
 import multer from "multer";
 import { createServer as createViteServer } from "vite";
 import { formatGeminiError } from "./server/gemini.ts";
-import { askQuestion, indexUploadedFile, type ChatTurn } from "./server/ragPipeline.ts";
+import {
+  askQuestion,
+  indexUploadedFile,
+  type ChatTurn,
+} from "./server/ragPipeline.ts";
 import {
   deleteDocument,
   listDocuments,
   searchDocuments,
+  startBackgroundVectorization,
+  vectorizeMissingChunks,
+  type SearchMode,
 } from "./server/vectorStore.ts";
 
 const PORT = 3000;
@@ -25,13 +32,18 @@ const upload = multer({
   },
 });
 
-// Pre-seed the repository's sample.txt lazily (embeddings computed on first search/chat)
+function parseSearchMode(raw: unknown): SearchMode {
+  if (raw === "bm25" || raw === "vector" || raw === "hybrid") return raw;
+  return "hybrid";
+}
+
+// Pre-seed sample.txt if present (BM25 only on boot so startup uses 0 API calls)
 async function seedSampleDocument(): Promise<void> {
   const samplePath = path.resolve(process.cwd(), "sample.txt");
   if (!fs.existsSync(samplePath)) return;
   try {
     const buffer = fs.readFileSync(samplePath);
-    await indexUploadedFile(buffer, "sample.txt");
+    await indexUploadedFile(buffer, "sample.txt", false);
   } catch (err) {
     console.warn("Could not seed sample.txt:", err);
   }
@@ -43,14 +55,17 @@ app.get("/api/documents", (_req, res) => {
 
 app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
   if (!req.file) {
-    res.status(400).json({ error: "No file uploaded. Please select a .pdf or .txt file." });
+    res
+      .status(400)
+      .json({ error: "No file uploaded. Please select a .pdf or .txt file." });
     return;
   }
 
   try {
     const result = await indexUploadedFile(
       req.file.buffer,
-      req.file.originalname
+      req.file.originalname,
+      true
     );
     res.json({
       indexed: result,
@@ -60,6 +75,24 @@ app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
     const { status, message } = formatGeminiError(error);
     res.status(status).json({ error: message });
   }
+});
+
+app.post("/api/documents/vectorize", (req, res) => {
+  const source =
+    typeof req.body?.source === "string" && req.body.source.trim()
+      ? req.body.source.trim()
+      : undefined;
+
+  if (source) {
+    startBackgroundVectorization(source);
+  } else {
+    void vectorizeMissingChunks();
+  }
+
+  res.json({
+    started: true,
+    documents: listDocuments(),
+  });
 });
 
 app.delete("/api/documents/:source", (req, res) => {
@@ -73,8 +106,13 @@ app.delete("/api/documents/:source", (req, res) => {
 });
 
 app.post("/api/search", async (req, res) => {
-  const query = typeof req.body?.query === "string" ? req.body.query.trim() : "";
-  const k = typeof req.body?.k === "number" ? Math.min(Math.max(req.body.k, 1), 10) : 4;
+  const query =
+    typeof req.body?.query === "string" ? req.body.query.trim() : "";
+  const k =
+    typeof req.body?.k === "number"
+      ? Math.min(Math.max(req.body.k, 1), 10)
+      : 4;
+  const mode = parseSearchMode(req.body?.mode);
 
   if (!query) {
     res.status(400).json({ error: "Search query is required." });
@@ -82,7 +120,11 @@ app.post("/api/search", async (req, res) => {
   }
 
   try {
-    const results = await searchDocuments(query, k);
+    const { results, effectiveMode, notice } = await searchDocuments(
+      query,
+      k,
+      mode
+    );
     res.json({
       results: results.map((doc) => ({
         id: doc.id,
@@ -91,7 +133,13 @@ app.post("/api/search", async (req, res) => {
         page: doc.metadata.page,
         chunk: doc.metadata.chunk,
         score: doc.score,
+        matchType: doc.matchType,
+        bm25Rank: doc.bm25Rank,
+        vectorRank: doc.vectorRank,
+        vectorScore: doc.vectorScore,
       })),
+      effectiveMode,
+      notice,
     });
   } catch (error) {
     const { status, message } = formatGeminiError(error);
@@ -103,6 +151,7 @@ app.post("/api/chat", async (req, res) => {
   const question =
     typeof req.body?.question === "string" ? req.body.question.trim() : "";
   const useRag = req.body?.useRag !== false;
+  const searchMode = parseSearchMode(req.body?.searchMode);
   const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
   const history: ChatTurn[] = rawHistory
     .filter(
@@ -121,7 +170,7 @@ app.post("/api/chat", async (req, res) => {
   }
 
   try {
-    const result = await askQuestion(question, history, useRag);
+    const result = await askQuestion(question, history, useRag, searchMode);
     res.json(result);
   } catch (error) {
     const { status, message } = formatGeminiError(error);
@@ -175,7 +224,9 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(PORT, HOST, () => {
-    console.log(`Personal AI Knowledge Assistant listening on http://${HOST}:${PORT}`);
+    console.log(
+      `Personal AI Knowledge Assistant listening on http://${HOST}:${PORT}`
+    );
   });
 }
 

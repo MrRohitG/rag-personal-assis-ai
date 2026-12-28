@@ -9,6 +9,7 @@ import {
   Menu,
   Search,
   Send,
+  Sparkles,
   Trash2,
   Upload,
   User,
@@ -17,51 +18,95 @@ import {
 import type {
   ChatMessage,
   IndexedDocument,
+  MatchType,
   RetrievedChunk,
+  SearchMode,
 } from "./types";
+
+const MATCH_BADGE_STYLES: Record<MatchType, string> = {
+  hybrid: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  bm25: "border-amber-200 bg-amber-50 text-amber-800",
+  vector: "border-sky-200 bg-sky-50 text-sky-800",
+};
+
+const MATCH_BADGE_LABEL: Record<MatchType, string> = {
+  hybrid: "Hybrid (BM25 + Vector)",
+  bm25: "BM25 Keyword",
+  vector: "Vector Meaning",
+};
+
+const SEARCH_MODE_OPTIONS: Array<{
+  value: SearchMode;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "hybrid",
+    label: "Hybrid",
+    hint: "Combines BM25 keywords + Vector meaning (RRF).",
+  },
+  {
+    value: "bm25",
+    label: "BM25",
+    hint: "Exact keyword matching only (0 embedding calls).",
+  },
+  {
+    value: "vector",
+    label: "Vector",
+    hint: "Meaning-based similarity search only.",
+  },
+];
 
 function MessageSources({ message }: { message: ChatMessage }) {
   const [open, setOpen] = useState(false);
   const sources = message.sources ?? [];
   const chunks = message.retrievedDocuments ?? [];
 
-  if (sources.length === 0 && chunks.length === 0) {
+  if (sources.length === 0 && chunks.length === 0 && !message.notice) {
     return null;
   }
 
   return (
     <div className="mt-3 border-t border-slate-200 pt-2.5">
-      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-        <span className="font-medium text-slate-700">Sources:</span>
-        {sources.map((src, idx) => (
-          <span
-            key={`${src.document}-${src.page ?? "na"}-${idx}`}
-            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700"
-          >
-            <FileText className="h-3 w-3 text-slate-500" />
-            {src.document}
-            {src.page !== null ? ` (Page ${src.page})` : ""}
-          </span>
-        ))}
-        {chunks.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setOpen((prev) => !prev)}
-            className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
-          >
-            {open ? (
-              <>
-                Hide retrieved chunks <ChevronUp className="h-3.5 w-3.5" />
-              </>
-            ) : (
-              <>
-                View retrieved chunks ({chunks.length}){" "}
-                <ChevronDown className="h-3.5 w-3.5" />
-              </>
-            )}
-          </button>
-        )}
-      </div>
+      {message.notice && (
+        <p className="mb-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
+          {message.notice}
+        </p>
+      )}
+
+      {(sources.length > 0 || chunks.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          <span className="font-medium text-slate-700">Sources:</span>
+          {sources.map((src, idx) => (
+            <span
+              key={`${src.document}-${src.page ?? "na"}-${idx}`}
+              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700"
+            >
+              <FileText className="h-3 w-3 text-slate-500" />
+              {src.document}
+              {src.page !== null ? ` (Page ${src.page})` : ""}
+            </span>
+          ))}
+          {chunks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setOpen((prev) => !prev)}
+              className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+            >
+              {open ? (
+                <>
+                  Hide retrieved chunks <ChevronUp className="h-3.5 w-3.5" />
+                </>
+              ) : (
+                <>
+                  View retrieved chunks ({chunks.length}){" "}
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      )}
 
       {open && chunks.length > 0 && (
         <div className="mt-2.5 space-y-2">
@@ -70,14 +115,27 @@ function MessageSources({ message }: { message: ChatMessage }) {
               key={chunk.id}
               className="rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700"
             >
-              <div className="mb-1 flex items-center justify-between gap-2 font-medium text-slate-600">
-                <span>
-                  {chunk.source}
-                  {chunk.page !== null ? ` · Page ${chunk.page}` : ""} · Chunk{" "}
-                  {chunk.chunk + 1}
-                </span>
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 font-medium text-slate-600">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>
+                    {chunk.source}
+                    {chunk.page !== null ? ` · Page ${chunk.page}` : ""} · Chunk{" "}
+                    {chunk.chunk + 1}
+                  </span>
+                  <span
+                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                      MATCH_BADGE_STYLES[chunk.matchType]
+                    }`}
+                  >
+                    {MATCH_BADGE_LABEL[chunk.matchType]}
+                  </span>
+                </div>
                 <span className="tabular-nums text-slate-500">
-                  Relevance: {(chunk.score * 100).toFixed(0)}%
+                  Score: {(chunk.score * 100).toFixed(0)}%
+                  {chunk.bm25Rank !== null ? ` · BM25 #${chunk.bm25Rank}` : ""}
+                  {chunk.vectorScore !== null
+                    ? ` · Cos ${(chunk.vectorScore * 100).toFixed(0)}%`
+                    : ""}
                 </span>
               </div>
               <p className="whitespace-pre-wrap leading-relaxed text-slate-800">
@@ -98,12 +156,14 @@ export default function App() {
 
   const [documents, setDocuments] = useState<IndexedDocument[]>([]);
   const [useRag, setUseRag] = useState(true);
+  const [searchMode, setSearchMode] = useState<SearchMode>("hybrid");
   const [uploading, setUploading] = useState(false);
   const [docError, setDocError] = useState<string | null>(null);
   const [docNotice, setDocNotice] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<RetrievedChunk[] | null>(
     null
   );
@@ -113,18 +173,39 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  const hasActiveVectorizing = documents.some((d) => d.vectorizing);
+
   useEffect(() => {
     void fetchDocuments();
   }, []);
 
   useEffect(() => {
+    if (!hasActiveVectorizing) return;
+    const timer = window.setInterval(() => {
+      void fetchDocuments();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveVectorizing]);
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
+
+  async function readJsonSafe(res: Response): Promise<Record<string, any>> {
+    const text = await res.text();
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      return {
+        error: `Server returned an unexpected response (HTTP ${res.status}).`,
+      };
+    }
+  }
 
   async function fetchDocuments() {
     try {
       const res = await fetch("/api/documents");
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (res.ok && Array.isArray(data.documents)) {
         setDocuments(data.documents);
       }
@@ -147,10 +228,10 @@ export default function App() {
         method: "POST",
         body: formData,
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
 
       if (!res.ok) {
-        setDocError(data.error || "Failed to index document.");
+        setDocError(data.error || `Failed to index document (HTTP ${res.status}).`);
         return;
       }
 
@@ -159,16 +240,48 @@ export default function App() {
       }
       if (data.indexed) {
         setDocNotice(
-          `Indexed ${data.indexed.fileName} (${data.indexed.chunkCount} chunks).`
+          `Uploaded ${data.indexed.fileName} (${data.indexed.chunkCount} chunks). Ready for search now${
+            data.indexed.vectorizing ? "; generating vectors in background..." : "."
+          }`
         );
       }
-    } catch {
-      setDocError("Network error while uploading document.");
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "";
+      setDocError(
+        detail
+          ? `Upload failed: ${detail}`
+          : "Network error while uploading document."
+      );
     } finally {
       setUploading(false);
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
+    }
+  }
+
+  async function handleVectorizeDocument(source: string) {
+    setDocError(null);
+    setDocNotice(null);
+
+    try {
+      const res = await fetch("/api/documents/vectorize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source }),
+      });
+      const data = await readJsonSafe(res);
+
+      if (!res.ok) {
+        setDocError(data.error || "Failed to start vectorization.");
+        return;
+      }
+
+      if (Array.isArray(data.documents)) {
+        setDocuments(data.documents);
+      }
+    } catch {
+      setDocError("Could not start vectorization.");
     }
   }
 
@@ -180,7 +293,7 @@ export default function App() {
       const res = await fetch(`/api/documents/${encodeURIComponent(source)}`, {
         method: "DELETE",
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (!res.ok) {
         setDocError(data.error || "Failed to remove document.");
         return;
@@ -193,25 +306,27 @@ export default function App() {
     }
   }
 
-  async function handleSemanticSearch(e: React.FormEvent) {
+  async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
     const query = searchQuery.trim();
     if (!query || searching) return;
 
     setDocError(null);
+    setSearchNotice(null);
     setSearching(true);
     try {
       const res = await fetch("/api/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, k: 3 }),
+        body: JSON.stringify({ query, k: 3, mode: searchMode }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
       if (!res.ok) {
         setDocError(data.error || "Search failed.");
         return;
       }
       setSearchResults(Array.isArray(data.results) ? data.results : []);
+      setSearchNotice(data.notice ?? null);
     } catch {
       setDocError("Network error while searching documents.");
     } finally {
@@ -246,9 +361,10 @@ export default function App() {
           question,
           history: historyPayload,
           useRag,
+          searchMode,
         }),
       });
-      const data = await res.json();
+      const data = await readJsonSafe(res);
 
       if (!res.ok) {
         setMessages((prev) => [
@@ -272,9 +388,10 @@ export default function App() {
           sources: data.sources ?? [],
           retrievedDocuments: data.retrievedDocuments ?? [],
           mode: data.mode,
+          searchMode: data.searchMode,
+          notice: data.notice ?? null,
         },
       ]);
-      // Refresh doc list so embedded status stays accurate after lazy sample embedding
       void fetchDocuments();
     } catch {
       setMessages((prev) => [
@@ -292,6 +409,9 @@ export default function App() {
   }
 
   const totalChunks = documents.reduce((acc, doc) => acc + doc.chunkCount, 0);
+  const activeModeMeta =
+    SEARCH_MODE_OPTIONS.find((opt) => opt.value === searchMode) ??
+    SEARCH_MODE_OPTIONS[0];
 
   return (
     <div className="flex h-dvh overflow-hidden bg-white text-slate-900">
@@ -303,7 +423,7 @@ export default function App() {
         />
       )}
 
-      {/* Left Sidebar (Streamlit-style Knowledge Base Panel) */}
+      {/* Left Sidebar (Knowledge Base & Hybrid Search Panel) */}
       <aside
         className={`fixed inset-y-0 left-0 z-30 flex w-80 shrink-0 flex-col border-r border-slate-200 bg-slate-50 transition-transform duration-150 lg:static lg:translate-x-0 ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
@@ -334,7 +454,9 @@ export default function App() {
               type="file"
               accept=".pdf,.txt,application/pdf,text/plain"
               className="hidden"
-              onChange={(e) => void handleFileUpload(e.target.files?.[0] ?? null)}
+              onChange={(e) =>
+                void handleFileUpload(e.target.files?.[0] ?? null)
+              }
             />
             <button
               type="button"
@@ -356,12 +478,12 @@ export default function App() {
             </button>
 
             {docNotice && (
-              <p className="mt-2 rounded bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-800 border border-emerald-200">
+              <p className="mt-2 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-800">
                 {docNotice}
               </p>
             )}
             {docError && (
-              <p className="mt-2 rounded bg-red-50 px-2.5 py-1.5 text-xs text-red-700 border border-red-200">
+              <p className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
                 {docError}
               </p>
             )}
@@ -383,13 +505,39 @@ export default function App() {
             </span>
           </label>
 
+          {/* Search mode selector */}
+          <div>
+            <p className="mb-2 text-xs font-medium text-slate-700">
+              Retrieval Mode
+            </p>
+            <div className="grid grid-cols-3 gap-1 rounded-md border border-slate-200 bg-white p-1">
+              {SEARCH_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setSearchMode(opt.value)}
+                  className={`rounded px-2 py-1.5 text-xs font-medium transition-colors ${
+                    searchMode === opt.value
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              {activeModeMeta.hint}
+            </p>
+          </div>
+
           {/* Indexed documents list */}
           <div>
             <div className="mb-2 flex items-center justify-between">
               <p className="text-xs font-medium text-slate-700">
                 Indexed Documents ({documents.length})
               </p>
-              <span className="text-xs text-slate-500 tabular-nums">
+              <span className="text-xs tabular-nums text-slate-500">
                 {totalChunks} chunks
               </span>
             </div>
@@ -401,51 +549,89 @@ export default function App() {
               </p>
             ) : (
               <ul className="space-y-1.5">
-                {documents.map((doc) => (
-                  <li
-                    key={doc.source}
-                    className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <FileText className="h-4 w-4 shrink-0 text-slate-500" />
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-medium text-slate-900">
-                          {doc.source}
-                        </p>
-                        <p className="text-[11px] text-slate-500 tabular-nums">
-                          {doc.fileType.toUpperCase()}
-                          {doc.pageCount !== null
-                            ? ` · ${doc.pageCount} pg`
-                            : ""}{" "}
-                          · {doc.chunkCount} chunks
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteDocument(doc.source)}
-                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600"
-                      aria-label={`Remove ${doc.source}`}
+                {documents.map((doc) => {
+                  const needsVectors = doc.vectorizedCount < doc.chunkCount;
+                  const isVectorizing = doc.vectorizing;
+                  return (
+                    <li
+                      key={doc.source}
+                      className="rounded-md border border-slate-200 bg-white px-2.5 py-2"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </li>
-                ))}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <FileText className="h-4 w-4 shrink-0 text-slate-500" />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-slate-900">
+                              {doc.source}
+                            </p>
+                            <p className="text-[11px] tabular-nums text-slate-500">
+                              {doc.fileType.toUpperCase()}
+                              {doc.pageCount !== null
+                                ? ` · ${doc.pageCount} pg`
+                                : ""}{" "}
+                              · {doc.chunkCount} chunks · {doc.vectorizedCount}/
+                              {doc.chunkCount} vec
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteDocument(doc.source)}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600"
+                          aria-label={`Remove ${doc.source}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      {doc.vectorWarning && (
+                        <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] leading-snug text-amber-800">
+                          {doc.vectorWarning}
+                        </p>
+                      )}
+
+                      {needsVectors && (
+                        <button
+                          type="button"
+                          disabled={isVectorizing}
+                          onClick={() =>
+                            void handleVectorizeDocument(doc.source)
+                          }
+                          className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                        >
+                          {isVectorizing ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              Generating vectors ({doc.vectorizedCount}/
+                              {doc.chunkCount})...
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="h-3 w-3" />
+                              Vectorize remaining (
+                              {doc.chunkCount - doc.vectorizedCount})
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
 
-          {/* Local Keyword Search tester */}
+          {/* Search tester */}
           <div className="border-t border-slate-200 pt-4">
             <p className="mb-2 text-xs font-medium text-slate-700">
-              Document Search (Local BM25)
+              Test Search ({activeModeMeta.label})
             </p>
-            <form onSubmit={handleSemanticSearch} className="flex gap-1.5">
+            <form onSubmit={handleSearch} className="flex gap-1.5">
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search indexed chunks..."
+                placeholder="Search by keyword or meaning..."
                 className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
               />
               <button
@@ -462,22 +648,35 @@ export default function App() {
               </button>
             </form>
 
+            {searchNotice && (
+              <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
+                {searchNotice}
+              </p>
+            )}
+
             {searchResults && (
               <div className="mt-2.5 space-y-2">
                 {searchResults.length === 0 ? (
-                  <p className="text-xs text-slate-500">No matching chunks found.</p>
+                  <p className="text-xs text-slate-500">
+                    No matching chunks found.
+                  </p>
                 ) : (
                   searchResults.map((chunk) => (
                     <div
                       key={chunk.id}
                       className="rounded border border-slate-200 bg-white p-2 text-[11px] text-slate-700"
                     >
-                      <div className="mb-1 flex items-center justify-between gap-2 font-medium text-slate-500">
+                      <div className="mb-1 flex flex-wrap items-center justify-between gap-1 font-medium text-slate-500">
                         <span className="truncate">
                           {chunk.source}
                           {chunk.page !== null ? ` p.${chunk.page}` : ""}
                         </span>
-                        <span className="shrink-0 tabular-nums">
+                        <span
+                          className={`rounded border px-1 py-0.5 text-[10px] ${
+                            MATCH_BADGE_STYLES[chunk.matchType]
+                          }`}
+                        >
+                          {chunk.matchType.toUpperCase()} ·{" "}
                           {(chunk.score * 100).toFixed(0)}%
                         </span>
                       </div>
@@ -522,9 +721,9 @@ export default function App() {
             <p className="text-xs text-slate-500">
               Ask me anything!
               {useRag && documents.length > 0
-                ? ` Searching ${documents.length} document${
-                    documents.length === 1 ? "" : "s"
-                  }.`
+                ? ` ${activeModeMeta.label} search across ${
+                    documents.length
+                  } document${documents.length === 1 ? "" : "s"}.`
                 : " Direct chat mode."}
             </p>
           </div>
@@ -542,26 +741,9 @@ export default function App() {
                   Personal AI Knowledge Assistant
                 </p>
                 <p className="mt-1 text-sm text-slate-500">
-                  Ask a question about your indexed documents or upload a new
-                  PDF / TXT file from the sidebar.
+                  Upload a PDF or TXT file from the sidebar to run Hybrid
+                  Search (BM25 keywords + Vector meaning) with source citations.
                 </p>
-                {documents.some((d) => d.source === "sample.txt") && (
-                  <div className="mt-5 flex flex-wrap justify-center gap-2">
-                    {[
-                      "What is database normalization?",
-                      "Explain 1NF, 2NF, and 3NF simply.",
-                    ].map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        onClick={() => setInput(prompt)}
-                        className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100"
-                      >
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
             ) : (
               messages.map((msg) => (
