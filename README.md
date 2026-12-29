@@ -40,6 +40,11 @@ Document → Extraction → Chunking → BM25 + Vector Index → Hybrid Search (
    npm start
    ```
 
+
+
+
+<img width="341" height="274" alt="image" src="https://github.com/user-attachments/assets/65716f36-5fa6-4963-9739-d6e49e6a414e" />
+
 ## Author
 
 Rohit Gupta
